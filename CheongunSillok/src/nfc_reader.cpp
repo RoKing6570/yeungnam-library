@@ -8,7 +8,6 @@
 #include <winscard.h>
 
 #include <chrono>
-#include <cstdio>
 #include <iomanip>
 #include <sstream>
 #include <vector>
@@ -16,6 +15,49 @@
 namespace sillok {
 
 namespace {
+
+using FnEstablishContext = LONG(WINAPI*)(DWORD, LPCVOID, LPCVOID, LPSCARDCONTEXT);
+using FnReleaseContext = LONG(WINAPI*)(SCARDCONTEXT);
+using FnListReadersW = LONG(WINAPI*)(SCARDCONTEXT, LPCWSTR, LPWSTR, LPDWORD);
+using FnGetStatusChangeW = LONG(WINAPI*)(SCARDCONTEXT, DWORD, LPSCARD_READERSTATEW, DWORD);
+using FnConnectW = LONG(WINAPI*)(SCARDCONTEXT, LPCWSTR, DWORD, DWORD, LPSCARDHANDLE, LPDWORD);
+using FnDisconnect = LONG(WINAPI*)(SCARDHANDLE, DWORD);
+using FnTransmit = LONG(WINAPI*)(SCARDHANDLE, LPCSCARD_IO_REQUEST, LPCBYTE, DWORD,
+                                 LPSCARD_IO_REQUEST, LPBYTE, LPDWORD);
+
+struct WinSCardApi {
+    HMODULE dll = nullptr;
+    FnEstablishContext establish = nullptr;
+    FnReleaseContext release = nullptr;
+    FnListReadersW list_readers = nullptr;
+    FnGetStatusChangeW get_status_change = nullptr;
+    FnConnectW connect = nullptr;
+    FnDisconnect disconnect = nullptr;
+    FnTransmit transmit = nullptr;
+
+    bool load() {
+        dll = LoadLibraryW(L"winscard.dll");
+        if (!dll) {
+            return false;
+        }
+        establish = reinterpret_cast<FnEstablishContext>(GetProcAddress(dll, "SCardEstablishContext"));
+        release = reinterpret_cast<FnReleaseContext>(GetProcAddress(dll, "SCardReleaseContext"));
+        list_readers = reinterpret_cast<FnListReadersW>(GetProcAddress(dll, "SCardListReadersW"));
+        get_status_change = reinterpret_cast<FnGetStatusChangeW>(GetProcAddress(dll, "SCardGetStatusChangeW"));
+        connect = reinterpret_cast<FnConnectW>(GetProcAddress(dll, "SCardConnectW"));
+        disconnect = reinterpret_cast<FnDisconnect>(GetProcAddress(dll, "SCardDisconnect"));
+        transmit = reinterpret_cast<FnTransmit>(GetProcAddress(dll, "SCardTransmit"));
+
+        return establish && release && list_readers && get_status_change &&
+               connect && disconnect && transmit;
+    }
+
+    ~WinSCardApi() {
+        if (dll) {
+            FreeLibrary(dll);
+        }
+    }
+};
 
 std::string wide_to_utf8(const std::wstring& wstr) {
     if (wstr.empty()) {
@@ -73,29 +115,49 @@ void NfcReader::worker_loop() {
         }
     };
 
+    WinSCardApi api;
+    if (!api.load()) {
+        report_status("Winlator/Wine 호환 모드 (PC/SC 드라이버 없음) — 상단 테스트/수동 NFC 태깅 사용 가능");
+        return;
+    }
+
+    const SCARD_IO_REQUEST pci_t0{SCARD_PROTOCOL_T0, sizeof(SCARD_IO_REQUEST)};
+    const SCARD_IO_REQUEST pci_t1{SCARD_PROTOCOL_T1, sizeof(SCARD_IO_REQUEST)};
+
+    int fail_streak = 0;
+
     while (running_.load()) {
         SCARDCONTEXT ctx = 0;
-        LONG rv = SCardEstablishContext(SCARD_SCOPE_USER, nullptr, nullptr, &ctx);
+        LONG rv = api.establish(SCARD_SCOPE_USER, nullptr, nullptr, &ctx);
         if (rv != SCARD_S_SUCCESS) {
-            report_status("PC/SC 스마트카드 서비스 대기 중... (수동/테스트 태깅 사용 가능)");
-            std::this_thread::sleep_for(std::chrono::seconds(2));
+            fail_streak++;
+            if (fail_streak >= 3) {
+                report_status("PC/SC 서비스 미실행 (Winlator/Wine 또는 리더기 미연결) — 테스트 태깅 사용 가능");
+            } else {
+                report_status("PC/SC 스마트카드 서비스 확인 중...");
+            }
+            for (int i = 0; i < 30 && running_.load(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
             continue;
         }
+        fail_streak = 0;
 
         DWORD readers_len = 0;
-        rv = SCardListReadersW(ctx, nullptr, nullptr, &readers_len);
+        rv = api.list_readers(ctx, nullptr, nullptr, &readers_len);
         if (rv != SCARD_S_SUCCESS || readers_len <= 1) {
-            report_status("NFC 리더기(ACR122U 등)를 연결해 주세요. (수동 테스트 가능)");
-            SCardReleaseContext(ctx);
-            std::this_thread::sleep_for(std::chrono::seconds(2));
+            report_status("NFC 리더기(ACR122U 등)를 연결해 주세요. (수동 테스트 태깅 가능)");
+            api.release(ctx);
+            for (int i = 0; i < 20 && running_.load(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
             continue;
         }
 
         std::vector<wchar_t> readers_buf(readers_len);
-        rv = SCardListReadersW(ctx, nullptr, readers_buf.data(), &readers_len);
+        rv = api.list_readers(ctx, nullptr, readers_buf.data(), &readers_len);
         if (rv != SCARD_S_SUCCESS) {
-            SCardReleaseContext(ctx);
-            std::this_thread::sleep_for(std::chrono::seconds(2));
+            api.release(ctx);
             continue;
         }
 
@@ -109,7 +171,7 @@ void NfcReader::worker_loop() {
         bool card_was_present = false;
 
         while (running_.load()) {
-            rv = SCardGetStatusChangeW(ctx, 500, &state, 1);
+            rv = api.get_status_change(ctx, 400, &state, 1);
             if (rv == SCARD_E_TIMEOUT) {
                 continue;
             }
@@ -123,7 +185,7 @@ void NfcReader::worker_loop() {
             if (card_present && !card_was_present) {
                 SCARDHANDLE card = 0;
                 DWORD active_proto = 0;
-                LONG conn_rv = SCardConnectW(
+                LONG conn_rv = api.connect(
                     ctx, reader_name.c_str(), SCARD_SHARE_SHARED,
                     SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1, &card, &active_proto);
 
@@ -132,9 +194,9 @@ void NfcReader::worker_loop() {
                     BYTE recv_buf[64]{};
                     DWORD recv_len = sizeof(recv_buf);
                     const SCARD_IO_REQUEST* pio_send =
-                        (active_proto == SCARD_PROTOCOL_T0) ? SCARD_PCI_T0 : SCARD_PCI_T1;
+                        (active_proto == SCARD_PROTOCOL_T0) ? &pci_t0 : &pci_t1;
 
-                    LONG tx_rv = SCardTransmit(
+                    LONG tx_rv = api.transmit(
                         card, pio_send, get_uid_cmd, sizeof(get_uid_cmd),
                         nullptr, recv_buf, &recv_len);
 
@@ -145,16 +207,16 @@ void NfcReader::worker_loop() {
                             on_tag_(uid);
                         }
                     }
-                    SCardDisconnect(card, SCARD_LEAVE_CARD);
+                    api.disconnect(card, SCARD_LEAVE_CARD);
                 }
             }
 
             card_was_present = card_present;
         }
 
-        SCardReleaseContext(ctx);
-        if (running_.load()) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+        api.release(ctx);
+        for (int i = 0; i < 10 && running_.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     }
 }
