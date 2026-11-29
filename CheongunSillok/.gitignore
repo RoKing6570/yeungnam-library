@@ -1,0 +1,10 @@
+build/
+build-win64/
+data/
+tmp_test_data/
+test_storage
+*.exe
+*.res
+*.o
+*.obj
+.DS_Store
