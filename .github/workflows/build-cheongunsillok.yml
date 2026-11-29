@@ -3,9 +3,6 @@ name: Build CheongunSillok (Windows x86_64)
 on:
   push:
     branches: [ main ]
-    paths:
-      - 'CheongunSillok/**'
-      - '.github/workflows/build-cheongunsillok.yml'
   workflow_dispatch:
 
 jobs:
@@ -27,7 +24,7 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Iinclude src/storage.cpp tests/test_storage.cpp -o test_storage
           ./test_storage
 
-      - name: Cross-compile CheongunSillok.exe (static)
+      - name: Cross-compile CheongunSillok.exe (static, Winlator-ready)
         working-directory: CheongunSillok
         run: |
           chmod +x build.sh
