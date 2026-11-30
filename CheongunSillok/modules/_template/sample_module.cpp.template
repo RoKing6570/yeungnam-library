@@ -1,0 +1,48 @@
+// 청운실록 v3.0 — 후배 개발자용 새 모듈 템플릿
+// 1. modules/<내모듈>/ 폴더를 만들고 이 파일을 복사해 확장자를 .cpp로 바꾸세요.
+// 2. 클래스명, id(), title(), icon_key(), sort_order()를 수정하세요.
+// 3. CHEONGUN_REGISTER_MODULE(클래스명)만 유지하면 빌드 시 사이드바에 자동 등록됩니다.
+
+#include "engine/module.hpp"
+#include "engine/ui_kit.hpp"
+
+#ifdef CHEONGUN_HAS_IMGUI
+#include "imgui.h"
+#endif
+
+namespace cheongun {
+
+class SampleModule final : public IModule {
+public:
+    const char* id() const override { return "sample"; }
+    const char* title() const override { return "예제 모듈"; }
+    const char* icon_key() const override { return "book"; }
+    SidebarGroup group() const override { return SidebarGroup::Main; }
+    int sort_order() const override { return 50; }
+
+    void on_init(AppContext& ctx) override {
+        CG_LOG_INFO(title(), "예제 모듈이 초기화되었습니다.");
+        (void)ctx;
+    }
+
+    void on_render(AppContext& ctx) override {
+#ifdef CHEONGUN_HAS_IMGUI
+        const auto& pal = ctx.theme.palette();
+        ImGui::Text("새 도서관 기능 화면");
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+
+        UiKit::begin_card("##SampleCard", pal, 0.0f, 180.0f);
+        ImGui::TextWrapped("여기에 Dear ImGui 표준 위젯을 자유롭게 작성하세요.");
+        if (ImGui::Button("테스트 버튼")) {
+            CG_LOG_INFO(title(), "테스트 버튼이 클릭되었습니다.");
+        }
+        UiKit::end_card();
+#else
+        (void)ctx;
+#endif
+    }
+};
+
+CHEONGUN_REGISTER_MODULE(SampleModule)
+
+}  // namespace cheongun
