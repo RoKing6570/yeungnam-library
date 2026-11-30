@@ -84,13 +84,16 @@ void show_tray_menu(HWND hwnd) {
 
 bool create_opengl_context(HWND hwnd) {
     g_hdc = GetDC(hwnd);
+    if (!g_hdc) return false;
+
     PIXELFORMATDESCRIPTOR pfd{};
     pfd.nSize = sizeof(pfd);
     pfd.nVersion = 1;
     pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
     pfd.iPixelType = PFD_TYPE_RGBA;
     pfd.cColorBits = 32;
-    pfd.cDepthBits = 24;
+    pfd.cDepthBits = 0;
+    pfd.cStencilBits = 0;
     pfd.iLayerType = PFD_MAIN_PLANE;
 
     int pf = ChoosePixelFormat(g_hdc, &pfd);
@@ -100,9 +103,17 @@ bool create_opengl_context(HWND hwnd) {
     return true;
 }
 
-void load_korean_font(HINSTANCE hInstance) {
+void load_korean_font(HINSTANCE hInstance, GLint max_tex_size) {
     ImGuiIO& io = ImGui::GetIO();
+
+    io.Fonts->TexDesiredWidth = (max_tex_size >= 2048) ? 2048 : 1024;
+    ImFontConfig cfg;
+    cfg.OversampleH = 1;
+    cfg.OversampleV = 1;
+    cfg.PixelSnapH = true;
+
     const ImWchar* kr_ranges = io.Fonts->GetGlyphRangesKorean();
+    bool loaded = false;
 
     HRSRC res = FindResourceW(hInstance, MAKEINTRESOURCEW(IDR_EMBEDDED_FONT), RT_RCDATA);
     if (res) {
@@ -110,29 +121,32 @@ void load_korean_font(HINSTANCE hInstance) {
         DWORD sz = SizeofResource(hInstance, res);
         void* ptr = hdata ? LockResource(hdata) : nullptr;
         if (ptr && sz > 0) {
-            ImFontConfig cfg;
             cfg.FontDataOwnedByAtlas = false;
-            if (io.Fonts->AddFontFromMemoryTTF(ptr, static_cast<int>(sz), 17.5f, &cfg, kr_ranges)) {
-                CG_LOG_INFO("폰트", "실행 파일 내장 한글 폰트를 성공적으로 불러왔습니다.");
-                return;
+            if (io.Fonts->AddFontFromMemoryTTF(ptr, static_cast<int>(sz), 16.0f, &cfg, kr_ranges)) {
+                loaded = true;
+                CG_LOG_INFO("폰트", "내장 한글 폰트(16px, Oversample 1x1) 로드 완료");
             }
         }
     }
 
-    const char* fallbacks[] = {
-        "assets/fonts/font.ttf",
-        "C:\\Windows\\Fonts\\malgun.ttf",
-        "C:\\Windows\\Fonts\\gulim.ttc"
-    };
-    for (const char* path : fallbacks) {
-        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
-            if (io.Fonts->AddFontFromFileTTF(path, 17.5f, nullptr, kr_ranges)) {
-                CG_LOG_INFO("폰트", std::string("시스템 한글 폰트 폴백 로드 완료: ") + path);
-                return;
-            }
-        }
+    if (!loaded) {
+        CG_LOG_WARN("폰트", "내장 폰트를 찾지 못해 기본 폰트를 사용합니다.");
+        io.Fonts->AddFontDefault();
     }
-    CG_LOG_WARN("폰트", "한글 폰트를 찾지 못해 기본 내장 영문 폰트로 실행됩니다.");
+
+    if (!io.Fonts->Build() || io.Fonts->TexWidth > max_tex_size || io.Fonts->TexHeight > max_tex_size) {
+        CG_LOG_WARN("폰트",
+                    "한글 폰트 아틀라스 크기(" + std::to_string(io.Fonts->TexWidth) + "x" +
+                    std::to_string(io.Fonts->TexHeight) + ")가 GPU 최대 텍스처(" +
+                    std::to_string(max_tex_size) + ")를 초과해 기본 폰트로 전환합니다.");
+        io.Fonts->Clear();
+        io.Fonts->AddFontDefault();
+        io.Fonts->Build();
+    } else {
+        CG_LOG_INFO("폰트",
+                    "폰트 아틀라스 빌드 성공: " + std::to_string(io.Fonts->TexWidth) + "x" +
+                    std::to_string(io.Fonts->TexHeight));
+    }
 }
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -196,6 +210,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+    cheongun::Logger::instance().init("logs", 30);
+    CG_LOG_INFO("부팅", "[1/5] 청운실록 v3.0 윈도우 생성 시작");
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.style = CS_OWNDC;
@@ -213,9 +230,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         nullptr, nullptr, hInstance, nullptr);
 
     if (!hwnd || !create_opengl_context(hwnd)) {
+        CG_LOG_ERROR("부팅", "OpenGL2 컨텍스트 생성 실패");
         MessageBoxW(nullptr, L"OpenGL2 그래픽 컨텍스트 초기화에 실패했습니다.", L"청운실록 오류", MB_ICONERROR | MB_OK);
         return 1;
     }
+
+    GLint max_tex = 2048;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+    const char* gl_vendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+    const char* gl_renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    CG_LOG_INFO("부팅", std::string("[2/5] OpenGL2 초기화 완료 (") +
+                        (gl_vendor ? gl_vendor : "unknown") + " / " +
+                        (gl_renderer ? gl_renderer : "unknown") +
+                        ", MAX_TEX=" + std::to_string(max_tex) + ")");
 
     init_tray_icon(hwnd);
     ShowWindow(hwnd, nCmdShow);
@@ -226,14 +253,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
 
+    CG_LOG_INFO("부팅", "[3/5] 내장 한글 폰트 아틀라스 빌드 시작");
+    load_korean_font(hInstance, max_tex);
+
+    CG_LOG_INFO("부팅", "[4/5] Dear ImGui Win32/OpenGL2 백엔드 및 모듈 초기화");
     ImGui_ImplWin32_InitForOpenGL(hwnd);
     ImGui_ImplOpenGL2_Init();
 
     cheongun::App app;
     app.set_fullscreen_callback([hwnd]() { toggle_fullscreen(hwnd); }, &g_is_fullscreen);
     app.init("config.ini", "logs");
-    load_korean_font(hInstance);
     app.theme().apply_imgui_style();
+    CG_LOG_INFO("부팅", "[5/5] 메인 렌더링 루프 진입 완료");
 
     bool done = false;
     while (!done) {
@@ -245,9 +276,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         }
         if (done) break;
 
-        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        if (!IsWindowVisible(hwnd)) {
             Sleep(120);
             continue;
+        }
+
+        RECT rc{};
+        if (GetClientRect(hwnd, &rc)) {
+            int cw = rc.right - rc.left;
+            int ch = rc.bottom - rc.top;
+            if (cw > 0 && ch > 0) {
+                g_width = cw;
+                g_height = ch;
+            }
         }
 
         ImGui_ImplOpenGL2_NewFrame();
