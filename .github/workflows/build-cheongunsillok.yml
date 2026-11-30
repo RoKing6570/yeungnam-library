@@ -15,6 +15,46 @@ jobs:
       - name: Install MinGW-w64 (POSIX thread model)
         run: |
           sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64-posix curl
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+
+      - name: Run v3.0 core engine unit tests
+        working-directory: CheongunSillok
+        run: |
+          MODULE_SRCS=$(find modules -name "*.cpp" | sort)
+          g++ -std=c++17 -O2 -Wall -Wextra -I. \
+            engine/logger.cpp engine/theme.cpp engine/ui_kit.cpp engine/app.cpp \
+            ${MODULE_SRCS} tests/test_engine.cpp -o test_engine
+          ./test_engine
+
+      - name: Fetch Dear ImGui v1.91.6 and embedded Korean font
+        working-directory: CheongunSillok
+        run: |
+          chmod +x scripts/fetch_deps.sh
+          ./scripts/fetch_deps.sh
+
+      - name: Cross-compile CheongunSillok.exe v3.0 (static, Winlator-ready)
+        working-directory: CheongunSillok
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          ls -lh build/CheongunSillok.exe
+
+      - name: Upload CheongunSillok.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CheongunSillok-win64
+          path: CheongunSillok/build/CheongunSillok.exe
+          if-no-files-found: error:
+  build-win64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 (POSIX thread model)
+        run: |
+          sudo apt-get update
           sudo apt-get install -y g++-mingw-w64-x86-64-posix
           sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
 
